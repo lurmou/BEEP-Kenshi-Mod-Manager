@@ -62,9 +62,37 @@ A Electron-based mod load order manager for [Kenshi](https://store.steampowered.
 - No data is sent automatically — you are the middleman. The app only contacts Steam's public API.
 - Supports Claude (recommended for large lists) and ChatGPT.
 
+**Step by step**
+
+1. Switch to the **Packs** tab and save a pack — this is your undo button.
+2. Click **AI Sort Export** and pick a mode (`Uncategorized Only` is the most accurate; `All Mods Compact` handles 500+ mods).
+3. Save the `.txt` file and paste its **entire contents** into Claude or ChatGPT.
+4. Copy the **complete reply**, including the `[Category]` header lines.
+5. Click **AI Sort Import**, paste, then **Apply Order**.
+6. The status bar reports what happened. If nothing could be applied, the dialog stays open and explains why instead of closing silently.
+
+The reply must contain bracketed category headers, each followed by `filename.mod` lines:
+
+```text
+[UI, Graphics, Performance]
+Dark UI.mod
+Nice Map.mod
+
+[Animations]
+AnimationOverhaul.mod
+```
+
+Matching is deliberately forgiving:
+
+- Case does not matter, for category names or filenames (`.MOD` works too).
+- List markers (`-`, `*`, `1.`) and trailing commentary (`Foo.mod — loads late`) are stripped.
+- A shortened header like `[UI]` matches `UI, Graphics, Performance`.
+- If the AI invents a category you do not have, those mods are reported as unmatched instead of being dropped somewhere random.
+
 ### Other Features
 - **Steam & GOG support** — Auto-detects Kenshi from Steam libraries, GOG Galaxy registry, and common install paths on all drives.
 - **Folder Setup** — Easily change or clear game paths from the toolbar or welcome screen.
+- **Mod notes** — Select a mod and write a note in the Details panel ("load above X, below Y"). Notes are saved per mod, persist between sessions, and show a pencil marker on the mod card.
 - **Kenshi & Dark themes** — Toggle between a warm Kenshi-inspired theme with grain texture and a dark grey theme.
 - **Built-in tutorial** — Full usage guide accessible from the Tutorial tab.
 - **Mod preview images** — Displays Steam Workshop thumbnails in the detail panel.
@@ -117,6 +145,23 @@ Output is in `dist/win-unpacked/`.
 - **All Mods Compact** — Everything in one file with tags + short descriptions (handles 500+ mods)
 - **All Mods Full** — Complete descriptions (most accurate, largest file)
 - **Split Batches** — Multiple files with ~50 mods each
+
+## Troubleshooting
+
+**Apply Order does nothing.**
+The import dialog stays open and shows the reason. The two real causes are:
+
+1. The reply has no `[Category]` header lines — the parser needs at least one bracketed header before it accepts filenames.
+2. The reply uses category names you do not have. Names are matched case-insensitively with a prefix fallback, but `[Weapons]` will not match a category called `Armor & Weapons` unless that is the closest prefix.
+
+**Only some mods were applied.**
+The status bar reports how many filenames and category names failed. Open the DevTools console (`Ctrl+Shift+I`) — the exact filenames and unknown category names are logged with a `[BEEP v1.2.12]` prefix.
+
+**Checking conflicts freezes the window (v1.2.10 and earlier).**
+Fixed in v1.2.11: parsing moved into a separate utility process, so the window stays responsive and the status bar shows progress. Repeat scans with no file changes are served from a cache.
+
+**Symlink creation fails on Windows.**
+Creating directory symlinks requires administrator rights. Use the in-app relaunch-as-admin action, or enable Windows Developer Mode.
 
 ## License
 

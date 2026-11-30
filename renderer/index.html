@@ -169,6 +169,12 @@
             <span class="detail-label" data-i18n="detail.description">Description:</span>
             <p id="detail-desc"></p>
           </div>
+          <div class="detail-note-section">
+            <span class="detail-label" data-i18n="detail.note">My note:</span>
+            <textarea id="detail-note" class="detail-note-input" rows="3"
+              data-i18n-placeholder="detail.notePlaceholder"
+              placeholder="e.g. load above X, below Y. Remember why this mod is here."></textarea>
+          </div>
         </div>
         </div>
         <webview id="modpage-view" class="guide-view hidden" src="about:blank"></webview>
@@ -270,6 +276,17 @@ AnimationOverhaul.mod
 [Uncategorized]
 Test.mod</pre>
             <p data-i18n="tutorial.aiExport.formatNote">Extra commentary is OK — the parser strips everything that isn't a [Category] header or a .mod filename.</p>
+            <p data-i18n="tutorial.aiSort.troubleshoot">If Apply Order does nothing, the dialog now stays open and tells you why: either no [Category] + filename.mod lines were found, or the category names did not match yours. Category names are matched case-insensitively, and a shortened name like [UI] also matches "UI, Graphics, Performance".</p>
+
+            <hr class="tutorial-divider">
+
+            <h4 data-i18n="tutorial.notesTitle">Mod Notes</h4>
+            <p data-i18n="tutorial.notes.desc">Select any mod and write a note in the Details panel — a reminder of what it does and where it belongs in your load order.</p>
+            <ul>
+              <li data-i18n-html="tutorial.notes.1">Notes are saved per mod and persist between sessions.</li>
+              <li data-i18n-html="tutorial.notes.2">A pencil marker appears on mods that have a note — hover it to read the note without opening the panel.</li>
+              <li data-i18n-html="tutorial.notes.3">Use it for ordering hints: "load above X, below Y" or "only needed with Z".</li>
+            </ul>
           </div>
         </div>
         <webview id="guide-view" class="guide-view hidden" src="https://steamcommunity.com/sharedfiles/filedetails/?id=1850250979"></webview>
@@ -477,6 +494,7 @@ Test.mod</pre>
     <div class="modal-box modal-wide">
       <div class="modal-title" data-i18n="aiImport.title">Paste AI Response</div>
       <textarea id="ai-import-textarea" class="modal-textarea" data-i18n-placeholder="aiImport.placeholder" placeholder="Paste the AI's sorted load order here..."></textarea>
+      <div id="ai-import-error" class="modal-error hidden"></div>
       <div class="modal-buttons">
         <button id="ai-import-cancel" class="btn" data-i18n="modal.cancel">Cancel</button>
         <button id="ai-import-ok" class="btn btn-primary" data-i18n="aiImport.apply">Apply Order</button>

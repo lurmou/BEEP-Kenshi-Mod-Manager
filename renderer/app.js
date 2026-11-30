@@ -5,6 +5,7 @@ let config = null;
 let categories = []; // { id, name, color, order }
 let modCategories = {}; // filename -> categoryId
 let modOrders = {}; // categoryId -> [filename, ...]
+let modNotes = {}; // filename -> free-text note ("load above X, below Y")
 let contextTarget = null; // category id for context menu
 let verticalLayout = false;
 let conflictData = null; // { modConflicts, totalConflicts, parseErrors }
@@ -1743,6 +1744,7 @@ async function persistConfig() {
   config.categories = categories;
   config.modCategories = modCategories;
   config.modOrders = modOrders;
+  config.modNotes = modNotes;
   config.uncategorizedPinned = uncategorizedPinned;
   config.kenshiTheme = document.body.classList.contains('kenshi-theme');
   config.tutorialDismissed = tutorialDismissed;
@@ -2160,6 +2162,17 @@ function createModCard(mod, catColor, globalOrder) {
     cardItems.push(badge);
   }
   if (linkBadge) cardItems.push(linkBadge);
+
+  // Note marker — hovering shows the note itself
+  const noteText = (modNotes[mod.filename] || '').trim();
+  if (noteText) {
+    const noteBadge = document.createElement('span');
+    noteBadge.className = 'mod-note-badge';
+    noteBadge.textContent = '\u270E'; // pencil
+    noteBadge.title = noteText;
+    cardItems.push(noteBadge);
+  }
+
   cardItems.push(src);
   card.append(...cardItems);
 
@@ -3260,8 +3273,11 @@ aiImportBtn.addEventListener('click', () => {
   const textarea = document.getElementById('ai-import-textarea');
   const okBtn = document.getElementById('ai-import-ok');
   const cancelBtn = document.getElementById('ai-import-cancel');
+  const errorEl = document.getElementById('ai-import-error');
 
   textarea.value = '';
+  errorEl.textContent = '';
+  errorEl.classList.add('hidden');
   overlay.classList.remove('hidden');
   textarea.focus();
 
@@ -3271,109 +3287,241 @@ aiImportBtn.addEventListener('click', () => {
     cancelBtn.removeEventListener('click', onCancel);
   }
 
+  function fail(message) {
+    errorEl.textContent = message;
+    errorEl.classList.remove('hidden');
+  }
+
   function onCancel() { cleanup(); }
 
   function onOk() {
-    const text = textarea.value;
+    let parsed;
+    try {
+      parsed = parseAiResponse(textarea.value);
+    } catch (err) {
+      fail(t('aiImport.parseError', { error: err.message }));
+      return;
+    }
+
+    // Nothing recognisable in the paste: keep the dialog open with the text intact,
+    // otherwise the click looks like it did nothing at all.
+    if (parsed.parsed === 0) {
+      fail(t('aiImport.noLines'));
+      return;
+    }
+
     cleanup();
-    parseAndApplyAiResponse(text);
+    const result = applyAiAssignments(parsed);
+
+    const activeCount = mods.filter((m) => m.active).length;
+    modCount.textContent = t('modCount', { total: mods.length, active: activeCount });
+
+    const problems = result.missing.length + result.unknownCategories.length;
+    if (problems === 0) {
+      setStatus(t('status.aiApplied', { matched: result.matched }), 'success');
+    } else {
+      setStatus(t('status.aiAppliedPartial', {
+        matched: result.matched,
+        unmatched: problems,
+        missing: result.missing.length,
+        categories: result.unknownCategories.length,
+      }), 'error');
+      // Details go to the console — the status bar only has room for the summary.
+      if (result.unknownCategories.length) {
+        console.warn('[BEEP v1.2.12] Unknown AI categories:', result.unknownCategories);
+      }
+      if (result.missing.length) {
+        console.warn('[BEEP v1.2.12] Filenames not found:', result.missing.slice(0, 25));
+      }
+    }
   }
 
   okBtn.addEventListener('click', onOk);
   cancelBtn.addEventListener('click', onCancel);
 });
 
-function parseAndApplyAiResponse(text) {
-  // Strip everything before the first [ and after the last .mod line
-  const firstBracket = text.indexOf('[');
-  if (firstBracket > 0) text = text.substring(firstBracket);
+// --- AI response parsing ------------------------------------------------
+// The previous version required the AI to echo category names and filenames
+// byte-for-byte, silently discarded lines ending in ".MOD", and reported
+// nothing when it matched zero mods — so a pasted reply looked like a no-op.
+// Matching is now case-insensitive, tolerant of list markers / trailing notes,
+// and prefix-based for category names ("UI" finds "UI, Graphics, Performance").
+// Parsing and applying are separate so the caller can keep the dialog open
+// when nothing was recognised.
 
-  const lastMod = text.lastIndexOf('.mod');
-  if (lastMod > 0) {
-    const lineEnd = text.indexOf('\n', lastMod);
-    if (lineEnd > 0) text = text.substring(0, lineEnd);
+const AI_MOD_LINE = /\.mod/i;
+
+function normalizeKey(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[\s\-–—:;,.]+$/, '')
+    .trim();
+}
+
+function stripListMarker(line) {
+  return line
+    .replace(/^[-*•+]\s+/, '')
+    .replace(/^\d+[.)]\s*/, '')
+    .trim();
+}
+
+function buildCategoryLookup() {
+  const lookup = new Map();
+  for (const cat of categories) lookup.set(normalizeKey(cat.name), cat.id);
+  lookup.set('uncategorized', UNCATEGORIZED);
+  lookup.set('unsorted', UNCATEGORIZED);
+  return lookup;
+}
+
+function resolveCategoryId(rawName, lookup) {
+  const key = normalizeKey(rawName);
+  if (!key) return null;
+  if (lookup.has(key)) return lookup.get(key);
+  if (key.length < 2) return null;
+
+  let bestId = null;
+  let bestLen = 0;
+  for (const [catKey, id] of lookup) {
+    if (catKey === key) continue;
+    if (!catKey.startsWith(key) && !key.startsWith(catKey)) continue;
+    const len = Math.min(catKey.length, key.length);
+    if (len > bestLen) {
+      bestLen = len;
+      bestId = id;
+    }
+  }
+  return bestId;
+}
+
+function parseAiResponse(text) {
+  const lookup = buildCategoryLookup();
+  const modByName = new Map();
+  for (const mod of mods) {
+    modByName.set(mod.filename, mod);
+    modByName.set(mod.filename.toLowerCase(), mod);
   }
 
-  // Strip markdown code blocks if the AI wrapped it
-  text = text.replace(/^```[a-z]*\n?/gm, '').replace(/\n?```$/gm, '');
+  const groups = new Map(); // categoryId -> [filename, ...]
+  const unknownCategories = [];
+  const missing = [];
 
-  const lines = text.split(/\r?\n/);
-  let currentCat = null;
-  const assignments = {}; // catName -> [filename, ...]
+  let currentCatId = null;
+  let currentCatRaw = null;
+  let parsed = 0;
 
-  for (let line of lines) {
-    line = line.trim();
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
     if (!line) continue;
+    if (line.startsWith('```')) continue; // markdown fence
 
-    // Check for category header: [Category Name]
-    const catMatch = line.match(/^\[(.+)\]$/);
+    const catMatch = line.match(/^\[([^\]]+)\]\s*$/);
     if (catMatch) {
-      currentCat = catMatch[1].trim();
-      if (!assignments[currentCat]) assignments[currentCat] = [];
-      continue;
-    }
-
-    // Otherwise it's a mod filename (be lenient — accept lines ending in .mod)
-    if (currentCat && line.match(/\.mod$/i)) {
-      // Strip any leading numbering like "1. " or "- "
-      line = line.replace(/^[\d]+\.\s*/, '').replace(/^[-*]\s*/, '').trim();
-      if (line.endsWith('.mod')) {
-        assignments[currentCat].push(line);
+      currentCatRaw = catMatch[1].trim();
+      currentCatId = resolveCategoryId(currentCatRaw, lookup);
+      if (!currentCatId && !unknownCategories.includes(currentCatRaw)) {
+        unknownCategories.push(currentCatRaw);
       }
-    }
-  }
-
-  // Map category names to IDs
-  const catNameMap = {};
-  for (const cat of categories) {
-    catNameMap[cat.name.toLowerCase()] = cat.id;
-  }
-  catNameMap['uncategorized'] = UNCATEGORIZED;
-
-  let matched = 0;
-  let unmatched = 0;
-
-  // Apply assignments
-  for (const [catName, filenames] of Object.entries(assignments)) {
-    const catId = catNameMap[catName.toLowerCase()];
-    if (!catId) {
-      unmatched += filenames.length;
       continue;
     }
 
+    if (!AI_MOD_LINE.test(line)) continue;
+
+    // Cut at the first .mod so trailing commentary ("Foo.mod — reason") is ignored.
+    const nameMatch = line.match(/^(.*?\.mod)/i);
+    if (!nameMatch) continue;
+    const candidate = stripListMarker(nameMatch[1]).trim();
+    if (!candidate) continue;
+
+    parsed += 1;
+    if (!currentCatRaw) continue; // filename appeared before any [Category] header
+
+    const mod = modByName.get(candidate) || modByName.get(candidate.toLowerCase());
+    if (!mod) {
+      if (!missing.includes(candidate)) missing.push(candidate);
+      continue;
+    }
+    if (!currentCatId) continue; // category header was not recognised
+
+    if (!groups.has(currentCatId)) groups.set(currentCatId, []);
+    const list = groups.get(currentCatId);
+    if (!list.includes(mod.filename)) list.push(mod.filename);
+  }
+
+  return { parsed, groups, unknownCategories, missing };
+}
+
+function applyAiAssignments(parsed) {
+  const modByFilename = new Map(mods.map((m) => [m.filename, m]));
+  let matched = 0;
+
+  for (const [catId, filenames] of parsed.groups) {
     for (const filename of filenames) {
-      const mod = mods.find((m) => m.filename === filename);
-      if (!mod) { unmatched++; continue; }
+      const mod = modByFilename.get(filename);
+      if (!mod) continue;
 
       mod.category = catId;
       mod.active = true;
-      if (catId !== UNCATEGORIZED) {
-        modCategories[mod.filename] = catId;
-      } else {
-        delete modCategories[mod.filename];
-      }
-      matched++;
+      if (catId !== UNCATEGORIZED) modCategories[filename] = catId;
+      else delete modCategories[filename];
+      matched += 1;
     }
 
-    // Set the order for this category
-    modOrders[catId] = filenames.filter((f) => mods.find((m) => m.filename === f));
+    // AI order first, then whatever the reply did not mention. Overwriting the
+    // whole list is what used to drop mods out of a category silently.
+    const leftovers = (modOrders[catId] || []).filter((f) => !filenames.includes(f));
+    modOrders[catId] = [...filenames, ...leftovers];
   }
 
   syncModCategories();
   persistConfig();
   renderColumns();
 
-  const activeCount = mods.filter((m) => m.active).length;
-  modCount.textContent = `${mods.length} mods, ${activeCount} active`;
-
-  if (unmatched > 0) {
-    setStatus(t('status.aiAppliedPartial', { matched, unmatched }), 'success');
-  } else {
-    setStatus(t('status.aiApplied', { matched }), 'success');
-  }
+  return {
+    matched,
+    missing: parsed.missing,
+    unknownCategories: parsed.unknownCategories,
+  };
 }
 
 // ===== Detail Panel =====
+
+// --- Mod notes ----------------------------------------------------------
+// A note is the user's own reminder for a mod ("load above X, below Y").
+// It is written to memory on every keystroke and persisted on a short delay,
+// so switching mods mid-edit cannot lose text.
+
+const detailNoteInput = document.getElementById('detail-note');
+let notePersistTimer = null;
+
+function schedulePersistNotes() {
+  if (notePersistTimer) clearTimeout(notePersistTimer);
+  notePersistTimer = setTimeout(() => {
+    notePersistTimer = null;
+    persistConfig();
+  }, 400);
+}
+
+if (detailNoteInput) {
+  detailNoteInput.addEventListener('input', () => {
+    if (!selectedMod) return;
+    const value = detailNoteInput.value;
+    if (value.trim()) modNotes[selectedMod.filename] = value;
+    else delete modNotes[selectedMod.filename];
+    schedulePersistNotes();
+  });
+
+  // Re-render only when the "has a note" marker actually changes, so typing
+  // does not rebuild the columns underneath the cursor.
+  detailNoteInput.addEventListener('blur', () => {
+    if (!selectedMod) return;
+    const hasNote = Boolean((modNotes[selectedMod.filename] || '').trim());
+    if (hasNote !== Boolean(selectedMod.__noteShown)) {
+      selectedMod.__noteShown = hasNote;
+      renderColumns();
+    }
+  });
+}
 
 function updateDetailPanel() {
   const placeholder = detailPanel.querySelector('.detail-placeholder');
@@ -3381,6 +3529,7 @@ function updateDetailPanel() {
   if (!selectedMod) {
     placeholder.classList.remove('hidden');
     detailContent.classList.add('hidden');
+    if (detailNoteInput) detailNoteInput.value = '';
     return;
   }
 
@@ -3407,6 +3556,12 @@ function updateDetailPanel() {
   document.getElementById('detail-source').textContent = selectedMod.source === 'steam' ? t('detail.sourceStream') : t('detail.sourceLocal');
   document.getElementById('detail-path').textContent = selectedMod.filePath;
   document.getElementById('detail-desc').textContent = selectedMod.description || t('detail.noDescription');
+
+  if (detailNoteInput) {
+    const savedNote = modNotes[selectedMod.filename] || '';
+    detailNoteInput.value = savedNote;
+    selectedMod.__noteShown = Boolean(savedNote.trim());
+  }
 
   const depsRow = document.getElementById('detail-deps-row');
   const depsEl = document.getElementById('detail-deps');
@@ -3870,6 +4025,7 @@ async function init() {
     categories = config.categories || [];
     modCategories = config.modCategories || {};
     modOrders = config.modOrders || {};
+    modNotes = config.modNotes || {};
     if (typeof config.mapZoomSpeed === 'number') mapZoomSpeed = config.mapZoomSpeed;
     if (typeof config.columnScrollSpeed === 'number') columnScrollSpeed = config.columnScrollSpeed;
     uncategorizedPinned = config.uncategorizedPinned || false;

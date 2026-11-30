@@ -2719,3 +2719,78 @@ body.kenshi-theme ::-webkit-scrollbar-thumb:hover {
 body.kenshi-theme .category-columns.vertical .category-column {
   border-bottom-color: #6a5a45;
 }
+
+/* ===== Modal validation message (AI import) ===== */
+.modal-error {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: rgba(165, 74, 74, 0.15);
+  border: 1px solid #a54a4a;
+  border-radius: 4px;
+  color: #e8a0a0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ===== Mod notes ===== */
+.detail-note-section {
+  margin-top: 12px;
+}
+
+.detail-note-input {
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  background: #141418;
+  border: 1px solid #444;
+  border-radius: 4px;
+  color: #e0e0e0;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 54px;
+  box-sizing: border-box;
+}
+
+.detail-note-input:focus {
+  outline: none;
+  border-color: #4a6fa5;
+}
+
+.detail-note-input::placeholder {
+  color: #6a6a72;
+}
+
+/* Marker on a mod card that carries a note */
+.mod-note-badge {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 10px;
+  color: #c8a84a;
+  opacity: 0.9;
+}
+
+body.kenshi-theme .detail-note-input {
+  background: #4a3f30;
+  border-color: #6a5a45;
+  color: #f4e4c4;
+}
+
+body.kenshi-theme .detail-note-input::placeholder {
+  color: #9a8a70;
+}
+
+body.kenshi-theme .detail-note-input:focus {
+  border-color: #ab5a42;
+}
+
+body.kenshi-theme .modal-error {
+  background: rgba(171, 90, 66, 0.18);
+  border-color: #ab5a42;
+  color: #f0c0a8;
+}
+
+body.kenshi-theme .mod-note-badge {
+  color: #d8b070;
+}
