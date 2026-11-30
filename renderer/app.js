@@ -199,6 +199,12 @@ async function loadMods() {
     mods = await window.api.discoverMods(config);
     applyCategoriesToMods();
 
+    // The mod set may have changed on disk — drop cached conflict results so the
+    // next scan reflects reality (asset files can change without the .mod changing).
+    if (typeof window.api.invalidateConflictCache === 'function') {
+      window.api.invalidateConflictCache().catch(() => {});
+    }
+
     // Check symlink status for steam mods
     const steamMods = mods.filter(m => m.source === 'steam');
     if (steamMods.length > 0 && config.gamePath) {
@@ -591,8 +597,9 @@ const generateConflictsBtn = document.getElementById('generate-conflicts-btn');
 
 async function runConflictCheck() {
   const ordered = computeLoadOrder();
+  const modByFilename = new Map(mods.map((m) => [m.filename, m]));
   const activeMods = ordered.map((filename) => {
-    const mod = mods.find((m) => m.filename === filename);
+    const mod = modByFilename.get(filename);
     return mod ? { filename: mod.filename, filePath: mod.filePath } : null;
   }).filter(Boolean);
 
@@ -603,6 +610,22 @@ async function runConflictCheck() {
 
   setStatus(t('status.scanning', { count: activeMods.length }));
   generateConflictsBtn.disabled = true;
+
+  // Live progress from the worker process. The scan now runs out of process,
+  // so these events arrive while the window stays interactive.
+  const unsubscribe = typeof window.api.onWorkerProgress === 'function'
+    ? window.api.onWorkerProgress((msg) => {
+      if (msg.phase === 'cache') {
+        setStatus(t('status.conflictCache'));
+        return;
+      }
+      // Only the mod pass has a total that means anything to the user; later
+      // phases (asset walk, level parse) would make the counter jump backwards.
+      if (msg.phase === 'mods' && msg.total) {
+        setStatus(t('status.scanProgress', { done: msg.done, total: msg.total }));
+      }
+    })
+    : () => {};
 
   try {
     conflictData = await window.api.generateConflicts(activeMods, config.gamePath);
@@ -615,9 +638,10 @@ async function runConflictCheck() {
     renderColumns(); // re-render to show conflict indicators
   } catch (err) {
     setStatus(t('status.conflictError', { error: err.message }), 'error');
+  } finally {
+    unsubscribe();
+    generateConflictsBtn.disabled = false;
   }
-
-  generateConflictsBtn.disabled = false;
 }
 
 generateConflictsBtn.addEventListener('click', runConflictCheck);

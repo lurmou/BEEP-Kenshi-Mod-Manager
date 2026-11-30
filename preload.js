@@ -18,6 +18,13 @@ contextBridge.exposeInMainWorld('api', {
   saveFileDialog: (name) => ipcRenderer.invoke('save-file-dialog', name),
   writeFile: (path, content) => ipcRenderer.invoke('write-file', path, content),
   generateConflicts: (activeMods, gamePath) => ipcRenderer.invoke('generate-conflicts', activeMods, gamePath),
+  invalidateConflictCache: () => ipcRenderer.invoke('invalidate-conflict-cache'),
+  // Subscribe to progress from the worker process. Returns an unsubscribe function.
+  onWorkerProgress: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on('worker-progress', listener);
+    return () => ipcRenderer.removeListener('worker-progress', listener);
+  },
   diffSector: (zonePath, gamePath, zx, zy) => ipcRenderer.invoke('diff-sector', zonePath, gamePath, zx, zy),
   diffSectorConflict: (zonePathsByMod, gamePath, zx, zy) => ipcRenderer.invoke('diff-sector-conflict', zonePathsByMod, gamePath, zx, zy),
   checkForUpdate: () => ipcRenderer.invoke('check-for-update'),

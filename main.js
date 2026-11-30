@@ -1,15 +1,83 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, utilityProcess } = require('electron');
 const path = require('path');
 const configStore = require('./lib/config-store');
 const modDiscovery = require('./lib/mod-discovery');
 const loadOrder = require('./lib/load-order');
 const steamDetect = require('./lib/steam-detect');
 const steamApi = require('./lib/steam-api');
-const conflictDetector = require('./lib/conflict-detector');
 const updater = require('./lib/updater');
-const zoneDiff = require('./lib/zone-diff');
 
 let mainWindow;
+
+// --- Worker process -------------------------------------------------------
+// Conflict detection parses every active .mod/.level file and walks every mod
+// directory. Running that on the main process blocked its event loop, which is
+// the one the OS services, so the window went unresponsive for the duration.
+// It now runs in a long-lived utility process: the UI stays responsive, progress
+// can be reported, and a malformed file can no longer take the whole app down.
+
+let worker = null;
+let workerRequestId = 0;
+const workerPending = new Map(); // request id -> { resolve, reject, sender }
+
+function ensureWorker() {
+  if (worker) return worker;
+
+  // In a packaged build __dirname points inside app.asar; worker/ is unpacked beside
+  // it (asarUnpack in package.json), so resolve to the real file on disk.
+  const workerEntry = path.join(__dirname, 'worker', 'conflict-worker.js')
+    .replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
+
+  // Fail loudly instead of leaving requests waiting on a process that never starts.
+  if (!require('fs').existsSync(workerEntry)) {
+    throw new Error(`Worker entry not found: ${workerEntry}`);
+  }
+
+  const child = utilityProcess.fork(workerEntry, [], {
+    stdio: 'inherit',
+  });
+
+  child.on('message', (msg) => {
+    const entry = workerPending.get(msg.id);
+    if (!entry) return;
+
+    if (msg.type === 'progress') {
+      if (entry.sender && !entry.sender.isDestroyed()) {
+        entry.sender.send('worker-progress', {
+          phase: msg.phase,
+          done: msg.done,
+          total: msg.total,
+        });
+      }
+      return;
+    }
+
+    workerPending.delete(msg.id);
+    if (msg.type === 'result') entry.resolve(msg.data);
+    else entry.reject(new Error(msg.message || 'Worker failed'));
+  });
+
+  child.on('exit', (code) => {
+    if (worker === child) worker = null;
+    // Nothing is left to answer these.
+    for (const entry of workerPending.values()) {
+      entry.reject(new Error(`Worker stopped (exit code ${code})`));
+    }
+    workerPending.clear();
+  });
+
+  worker = child;
+  return child;
+}
+
+function callWorker(type, payload, sender) {
+  const child = ensureWorker();
+  const id = ++workerRequestId;
+  return new Promise((resolve, reject) => {
+    workerPending.set(id, { resolve, reject, sender });
+    child.postMessage({ id, type, payload });
+  });
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -220,21 +288,25 @@ ipcMain.handle('open-mods-folder', async (_event, gamePath) => {
   return { success: true };
 });
 
-// Conflict detection
-ipcMain.handle('generate-conflicts', (_event, activeMods, gamePath) => {
-  return conflictDetector.detectConflicts(activeMods, gamePath);
+// Conflict detection — runs in the worker so the window stays responsive
+ipcMain.handle('generate-conflicts', (event, activeMods, gamePath) => {
+  return callWorker('detect-conflicts', { activeMods, gamePath }, event.sender);
+});
+
+// Drop cached conflict results (the renderer calls this after re-discovering mods)
+ipcMain.handle('invalidate-conflict-cache', () => {
+  if (!worker) return Promise.resolve({ cleared: true }); // nothing cached yet
+  return callWorker('invalidate-conflict-cache', {}).catch(() => ({ cleared: false }));
 });
 
 // Object-level diff of a mod's edited sector against the base game (lazy — on sector click)
-ipcMain.handle('diff-sector', (_event, zonePath, gamePath, zx, zy) => {
-  try { return zoneDiff.diffSector(zonePath, gamePath, zx, zy); }
-  catch { return null; }
+ipcMain.handle('diff-sector', (event, zonePath, gamePath, zx, zy) => {
+  return callWorker('diff-sector', { zonePath, gamePath, zx, zy }, event.sender).catch(() => null);
 });
 
 // Object-level overlap between the mods that contest the same sector (lazy — on conflict-zone click)
-ipcMain.handle('diff-sector-conflict', (_event, zonePathsByMod, gamePath, zx, zy) => {
-  try { return zoneDiff.diffSectorConflict(zonePathsByMod, gamePath, zx, zy); }
-  catch { return null; }
+ipcMain.handle('diff-sector-conflict', (event, zonePathsByMod, gamePath, zx, zy) => {
+  return callWorker('diff-sector-conflict', { zonePathsByMod, gamePath, zx, zy }, event.sender).catch(() => null);
 });
 
 // Updater
@@ -373,4 +445,11 @@ app.whenReady().then(createWindow);
 
 app.on('window-all-closed', () => {
   app.quit();
+});
+
+app.on('before-quit', () => {
+  if (worker) {
+    worker.kill();
+    worker = null;
+  }
 });
